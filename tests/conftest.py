@@ -15,6 +15,7 @@ os.environ["LOCALAPPDATA"] = os.path.join(_DATA, "local")
 # "hết hạn dùng thử" lần trước làm lần sau mọi lệnh đều bật màn hình kích hoạt -> treo / lỗi hàng loạt)
 os.environ["ProgramData"] = os.path.join(_DATA, "programdata")
 os.environ["PDFKYSO_REG_FILE"] = os.path.join(_DATA, "registry.json")
+os.environ["PDFKYSO_NO_OFFICE_SERVER"] = "1"  # không giữ PowerShell / Office chạy nền khi kiểm thử (máy CI không có Office)
 os.environ["PDFKYSO_NO_AUTOSIGN"] = "1"      # không tự bật hộp thoại ký khi nhận bản in (tránh treo kiểm thử)
 
 pymupdf = pytest.importorskip("pymupdf")  # công cụ tạo file mẫu
