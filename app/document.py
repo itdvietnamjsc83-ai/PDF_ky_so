@@ -404,10 +404,12 @@ class PdfDocument:
                 pdfium_c.FPDFPage_CloseAnnot(a)
         return out
 
-    def render(self, i: int, scale: float, crop=(0, 0, 0, 0), for_print: bool = False, notes: bool | None = None):
+    def render(self, i: int, scale: float, crop=(0, 0, 0, 0), for_print: bool = False, notes: bool | None = None,
+               **opts):
         """Trả về PdfBitmap RGB. scale = pixel/point; crop = (trái, dưới, phải, trên) tính bằng pt
         đã loại bỏ theo hướng hiển thị. for_print: dùng lớp nội dung dành cho in (file bảo vệ in mờ).
-        notes=False (hoặc hide_notes): không vẽ biểu tượng ghi chú – chỉ ẩn tạm lúc vẽ, file không đổi."""
+        notes=False (hoặc hide_notes): không vẽ biểu tượng ghi chú – chỉ ẩn tạm lúc vẽ, file không đổi.
+        opts: tùy chọn vẽ thêm của PDFium (vd. no_smoothtext / no_smoothpath khi in sắc nét)."""
         show = (not self.hide_notes) if notes is None else notes
         if not show:
             anns = self._note_annots(i)
@@ -417,16 +419,16 @@ class PdfDocument:
                 try:
                     for a, f in zip(anns, old):
                         pdfium_c.FPDFAnnot_SetFlags(a, f | H)
-                    return self.render(i, scale, crop, for_print, True)
+                    return self.render(i, scale, crop, for_print, True, **opts)
                 finally:
                     for a, f in zip(anns, old):
                         pdfium_c.FPDFAnnot_SetFlags(a, f)
                         pdfium_c.FPDFPage_CloseAnnot(a)
         if for_print:
             return self.page(i).render(scale=scale, crop=crop, rev_byteorder=True, may_draw_forms=True,
-                                       optimize_mode="print")
+                                       optimize_mode="print", **opts)
         return self.page(i).render(scale=scale, crop=crop, rev_byteorder=True,
-                                   may_draw_forms=True)
+                                   may_draw_forms=True, **opts)
 
     # ---------- hoàn tác ----------
     def to_bytes(self) -> bytes:

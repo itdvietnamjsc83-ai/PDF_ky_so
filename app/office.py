@@ -16,6 +16,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 
 WORD_EXT = (".doc", ".docx", ".docm", ".rtf", ".odt", ".dot", ".dotx")
 EXCEL_EXT = (".xls", ".xlsx", ".xlsm", ".xlsb", ".ods", ".csv")
@@ -54,12 +55,13 @@ def _kind(path: str) -> str:
 _PS = r"""
 param([string]$Jobs, [string]$Kind, [string]$Prog)
 $ErrorActionPreference = 'Stop'
-$list = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $Jobs | ConvertFrom-Json)
+$list = ConvertFrom-Json -InputObject (Get-Content -Raw -Encoding UTF8 -LiteralPath $Jobs)
 $app = $null
 try {
   try { $app = New-Object -ComObject $Prog }
   catch { Write-Output ("NOAPP`t" + ($_.Exception.Message -replace "`r?`n", " ")); exit 0 }
   try { $app.DisplayAlerts = 0 } catch {}
+  try { $app.AutomationSecurity = 3 } catch {}           # 1.0.26: không chạy macro tự động của file
   if ($Kind -ne 'powerpoint') { try { $app.Visible = $false } catch {} }
   try { $app.ScreenUpdating = $false } catch {}
   foreach ($j in $list) {
@@ -122,14 +124,57 @@ def _not_installed(msg: str) -> bool:
     return "80040154" in msg or "class not registered" in msg.lower() or "Retrieving the COM class" in msg
 
 
+def _parse_batch(out: str, err: str, jobs: list[dict]) -> tuple[bool, str | None, dict[int, str]]:
+    """Đọc kết quả một lô. Trả về (máy có phần mềm này?, dòng NOAPP nếu lỗi khởi động, {việc lỗi: thông báo})."""
+    noapp = [ln for ln in out.splitlines() if ln.startswith("NOAPP")]
+    if noapp:
+        if _not_installed(noapp[0]):
+            return False, None, {}
+        return True, noapp[0][6:], {}
+    errs = {}
+    for k, j in enumerate(jobs):
+        ok = any(ln.strip().split("\t")[:2] == ["OK", str(k)] or (len(jobs) == 1 and ln.strip() == "OK")
+                 for ln in out.splitlines())
+        if ok and os.path.exists(j["dst"]) and os.path.getsize(j["dst"]) > 0:
+            continue
+        msg = next((ln.split("\t", 2)[2] for ln in out.splitlines()
+                    if ln.startswith("ERR\t") and ln.split("\t")[1] == str(k) and ln.count("\t") >= 2), "")
+        errs[k] = msg or (err or out).strip()
+    if errs and len(errs) == len(jobs) and all(_not_installed(m) for m in errs.values()):
+        return False, None, {}
+    return True, None, errs
+
+
 def _via_com_batch(jobs: list[dict], kind: str) -> tuple[str | None, dict[int, str]]:
     """Chuyển cả lô file cùng loại trong MỘT phiên Office. jobs: [{"src", "dst", "excel"}].
-    Trả về (phần mềm đã dùng hoặc None nếu máy không có Office/WPS, {chỉ số việc lỗi: thông báo lỗi})."""
+    Trả về (phần mềm đã dùng hoặc None nếu máy không có Office/WPS, {chỉ số việc lỗi: thông báo lỗi}).
+    1.0.26: ưu tiên Office chạy nền (office_server: dùng Word đang mở / giữ Word ẩn một lúc); lỗi thì làm như cũ."""
     data = []
     for k, j in enumerate(jobs):
         x = j.get("excel") or {}
         data.append({"id": k, "src": j["src"], "dst": j["dst"], "sheets": "|".join(x.get("sheets") or []),
                      "fit": x.get("fit") or "", "orient": x.get("orientation") or ""})
+    timeout = TIMEOUT * max(1, len(jobs))
+    busy_msg = ("Office không phản hồi (quá thời gian). Hãy đóng các hộp thoại Word/Excel đang mở "
+                "rồi thử lại.")
+    from . import office_server
+    if office_server.enabled():
+        try:
+            for prog in PROGIDS[kind]:
+                try:
+                    out = office_server.run(kind, prog, data, timeout)
+                except TimeoutError:
+                    raise OfficeError(busy_msg)
+                has, noapp, errs = _parse_batch(out, "", jobs)
+                if not has:
+                    office_server.drop(kind, prog)             # chưa cài phần mềm này -> thử phần mềm khác
+                    continue
+                if noapp is not None:
+                    raise OfficeError(f"{prog.split('.')[0]} không khởi động được:\n{noapp[-600:]}")
+                return prog, errs
+            return None, {}
+        except office_server.ServerBroken:
+            pass                                                # quay về cách cũ: mỗi lô một PowerShell
     fd, script = tempfile.mkstemp(suffix=".ps1")
     with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
         f.write(_PS)
@@ -140,27 +185,14 @@ def _via_com_batch(jobs: list[dict], kind: str) -> tuple[str | None, dict[int, s
         for prog in PROGIDS[kind]:
             try:
                 r = _run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-                          "-Jobs", jobs_file, "-Kind", kind, "-Prog", prog], timeout=TIMEOUT * max(1, len(jobs)))
+                          "-Jobs", jobs_file, "-Kind", kind, "-Prog", prog], timeout=timeout)
             except subprocess.TimeoutExpired:
-                raise OfficeError("Office không phản hồi (quá thời gian). Hãy đóng các hộp thoại Word/Excel đang mở "
-                                  "rồi thử lại.")
-            out = r.stdout or ""
-            noapp = [ln for ln in out.splitlines() if ln.startswith("NOAPP")]
-            if noapp:
-                if _not_installed(noapp[0]):
-                    continue                                       # chưa cài phần mềm này -> thử phần mềm khác
-                raise OfficeError(f"{prog.split('.')[0]} không khởi động được:\n{noapp[0][6:][-600:]}")
-            errs = {}
-            for k, j in enumerate(jobs):
-                ok = any(ln.strip().split("\t")[:2] == ["OK", str(k)] or (len(jobs) == 1 and ln.strip() == "OK")
-                         for ln in out.splitlines())
-                if ok and os.path.exists(j["dst"]) and os.path.getsize(j["dst"]) > 0:
-                    continue
-                msg = next((ln.split("\t", 2)[2] for ln in out.splitlines()
-                            if ln.startswith("ERR\t") and ln.split("\t")[1] == str(k) and ln.count("\t") >= 2), "")
-                errs[k] = msg or (r.stderr or out).strip()
-            if errs and len(errs) == len(jobs) and all(_not_installed(m) for m in errs.values()):
-                continue
+                raise OfficeError(busy_msg)
+            has, noapp, errs = _parse_batch(r.stdout or "", r.stderr or "", jobs)
+            if not has:
+                continue                                       # chưa cài phần mềm này -> thử phần mềm khác
+            if noapp is not None:
+                raise OfficeError(f"{prog.split('.')[0]} không khởi động được:\n{noapp[-600:]}")
             return prog, errs
         return None, {}
     finally:
@@ -277,10 +309,69 @@ def _cache_path(src: str, excel: dict | None = None) -> str:
     return os.path.join(cache_dir(), f"{os.path.splitext(os.path.basename(src))[0]}_{key}.pdf")
 
 
+# 1.0.26 – chuyển ngay khi vừa thả file (luồng nền), trong lúc người dùng còn xem hộp thoại tùy chọn mở file
+_pending: dict[str, "object"] = {}
+_pending_lock = threading.Lock()
+_executor = None
+
+
+def start_background(paths: list[str]) -> int:
+    """Windows: bắt đầu chuyển ngay các file Word / PowerPoint (không có tùy chọn riêng như Excel) vào bộ nhớ đệm.
+    cached_pdf() / prefetch() sau đó chờ đúng việc đang chạy thay vì chuyển lại. Trả về số file đã đưa vào hàng."""
+    global _executor
+    if sys.platform != "win32":
+        return 0
+    groups: dict[str, list[dict]] = {}
+    for src in paths:
+        if not is_office_file(src) or not os.path.isfile(src) or _kind(src) == "excel":
+            continue
+        try:
+            dst = _cache_path(src)
+        except OSError:
+            continue
+        with _pending_lock:
+            if dst in _pending or (os.path.exists(dst) and os.path.getsize(dst) > 0):
+                continue
+        groups.setdefault(_kind(src), []).append({"src": os.path.abspath(src), "dst": dst, "excel": None})
+    if not groups:
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+    with _pending_lock:
+        if _executor is None:
+            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdfkyso-office")
+        n = 0
+        for kind, jobs in groups.items():
+            fut = _executor.submit(_bg_convert, jobs, kind)
+            for j in jobs:
+                _pending[j["dst"]] = fut
+                n += 1
+    return n
+
+
+def _bg_convert(jobs, kind):
+    try:
+        _via_com_batch(jobs, kind)
+    finally:
+        with _pending_lock:
+            for j in jobs:
+                _pending.pop(j["dst"], None)
+
+
+def _wait_pending(dst: str):
+    with _pending_lock:
+        fut = _pending.get(dst)
+    if fut is not None:
+        try:
+            fut.result(timeout=TIMEOUT * 4)
+        except Exception:
+            pass                       # lỗi ở luồng nền: cached_pdf chuyển lại và báo lỗi như thường
+
+
 def cached_pdf(src: str, excel: dict | None = None) -> tuple[str, str]:
     """Chuyển và giữ bản PDF trong thư mục riêng (file phải còn tới lúc ghép; mở lại file Word chưa sửa thì có ngay).
     File Office không đổi thì dùng lại bản đã chuyển."""
     dst = _cache_path(src, excel)
+    _wait_pending(dst)
     if os.path.exists(dst) and os.path.getsize(dst) > 0:
         return dst, "đã chuyển trước đó"
     return to_pdf(src, dst, excel) if excel else to_pdf(src, dst)
@@ -297,6 +388,7 @@ def prefetch(items: list[tuple[str, dict | None]]) -> dict[str, str]:
         if kind != "excel" or not any((excel or {}).values()):
             excel = None
         dst = _cache_path(src, excel)
+        _wait_pending(dst)
         if not (os.path.exists(dst) and os.path.getsize(dst) > 0):
             todo.append({"src": os.path.abspath(src), "dst": dst, "excel": excel, "kind": kind})
     errors: dict[str, str] = {}

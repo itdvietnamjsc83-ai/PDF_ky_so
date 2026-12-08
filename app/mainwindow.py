@@ -22,7 +22,8 @@ from .viewer import PageView
 # (mã, nhãn, [nhóm công cụ: [(mã lệnh, nhãn, icon, nổi bật?)]])
 MODES = [
     ("home", "Trang chủ", [
-        [("open", "Mở", "open", 0), ("openwin", "Mở cửa sổ mới", "window", 0), ("save", "Lưu", "save", 0),
+        [("open", "Mở", "open", 0), ("openwin", "Mở cửa sổ mới", "window", 0),
+         ("fromword", "Từ Word đang mở", "word", 0), ("save", "Lưu", "save", 0),
          ("saveas", "Lưu thành…", "saveas", 0), ("print", "In", "print", 0)],
         [("undo", "Hoàn tác", "undo", 0), ("redo", "Làm lại", "redo", 0)],
         [("tray", "Khay ghép", "merge", 0), ("image", "Chèn ảnh", "image", 0), ("protect", "Lưu có bảo vệ", "lock", 0),
@@ -67,7 +68,7 @@ MODES = [
 ]
 
 # lệnh đã có ở phiên bản này; còn lại báo giai đoạn phát triển
-READY = {"open", "openwin", "save", "saveas", "fileinfo", "print", "undo", "redo", "blank", "delete", "rotate", "rotateleft", "insertpdf",
+READY = {"open", "openwin", "fromword", "save", "saveas", "fileinfo", "print", "undo", "redo", "blank", "delete", "rotate", "rotateleft", "insertpdf",
          "tray", "trayadd", "traytabs", "merge", "mergesign", "split", "resize", "autorotate", "image",
          "stamp", "sigimg", "seam", "digisign", "verify",
          "edittext", "textbox", "hand", "note", "symbol", "shape", "pen", "erase", "find",
@@ -89,7 +90,7 @@ NOT_SUPPORTED = {
 }
 RAIL_LABEL = {"sign": "Ký & Dấu"}
 # lệnh không cần bấm lên trang -> giữ nguyên hướng xoay khi xem; lệnh khác (công cụ sửa…) đưa trang về hướng gốc
-VIEW_ROT_SAFE = {"open", "openwin", "save", "saveas", "fileinfo", "print", "undo", "redo", "license", "about", "importopts",
+VIEW_ROT_SAFE = {"open", "openwin", "fromword", "save", "saveas", "fileinfo", "print", "undo", "redo", "license", "about", "importopts",
                  "clearhistory", "recentclear", "recentprune", "tray", "trayadd", "traytabs", "history", "backup",
                  "batchsign", "autofolder", "verify", "presets", "compress", "protect", "password", "printperm",
                  "rotate", "rotateleft", "autorotate", "viewrotl", "viewrotr", "viewrot0"}
@@ -1751,6 +1752,9 @@ class MainWindow(QMainWindow):
                 (len(paths) > 1 or not paths[0].lower().endswith(".pdf"))
         default = st.value("import/color", "color") or "color"
         if ask:
+            # 1.0.26: Word / PowerPoint bắt đầu chuyển ngay ở nền trong lúc người dùng xem bảng tùy chọn
+            from .office import start_background
+            start_background(paths)
             dlg = ImportOptionsDialog(self, paths, st, "open")
             self._import_dlg = dlg
             if dlg.exec() != ImportOptionsDialog.Accepted:
@@ -2362,8 +2366,8 @@ class MainWindow(QMainWindow):
         if not tab or not self.license_ok():
             return False
         self._finish_object_edit(tab)
-        if not tab.doc.path:
-            return self.save_as()
+        if not tab.doc.path or (getattr(tab, "from_spool", False) and self._is_temp(tab.doc.path)):
+            return self.save_as()            # bản in nhận từ máy in ảo (thư mục tạm): chọn nơi lưu
         if not tab.doc.modified:                      # chưa sửa gì: không ghi lại file gốc
             self._flash("Chưa có thay đổi nào cần lưu.")
             return True
@@ -2462,7 +2466,8 @@ class MainWindow(QMainWindow):
         if tab.doc.signature_count() and tab.doc.modified and not self._confirm_save_signed(tab):
             return False
         doc = tab.doc
-        if doc.path:                                  # gợi ý tên mới cạnh file gốc -> không ghi đè file cũ
+        spool = getattr(tab, "from_spool", False) and bool(doc.path) and self._is_temp(doc.path)
+        if doc.path and not spool:                    # gợi ý tên mới cạnh file gốc -> không ghi đè file cũ
             stem, _ext = os.path.splitext(os.path.basename(doc.path))
             folder = os.path.dirname(doc.path)
             default = os.path.join(folder, f"{stem}_ban_sua.pdf")
@@ -2517,6 +2522,9 @@ class MainWindow(QMainWindow):
             return
         if cmd == "openwin":                          # 1.0.22: mở file ở cửa sổ mới (để xem / so 2 file cạnh nhau)
             self.open_in_new_window()
+            return
+        if cmd == "fromword":                         # 1.0.26: chuyển tài liệu đang mở trong Word, lưu cạnh file gốc
+            self.from_open_word()
             return
         if cmd == "importopts":
             from .ui_import import ImportSettingsDialog
@@ -3120,26 +3128,81 @@ class MainWindow(QMainWindow):
             self.show_tray().add_paths([path])
             self._flash("Đã nhận bản in vào khay ghép" + (f" ({report})." if report else "."))
         elif kind == "open":                 # 1.0.22: máy in "PDF Ky so - Mo file": chỉ mở thành PDF, không ký
-            self.open_files([path])
+            saved = self._spool_save_beside(kind, path)
+            self.open_files([saved or path])
             self.raise_()
             self.activateWindow()
             tab = self.current()
             if tab:
-                tab.from_spool = True
-            self._flash("Đã mở bản in thành PDF" + (f" ({report})" if report else "") +
-                        " – bấm Lưu (Ctrl+S) để chọn nơi lưu.")
+                tab.from_spool = not saved
+            if saved:
+                self._flash(f"Đã lưu bản in cạnh file gốc: {saved}" + (f" ({report})" if report else ""))
+            else:
+                self._flash("Đã mở bản in thành PDF" + (f" ({report})" if report else "") +
+                            " – bấm Lưu (Ctrl+S) để chọn nơi lưu.")
         else:
-            self.open_files([path])
+            saved = self._spool_save_beside(kind, path)
+            self.open_files([saved or path])
             self.mode_group.button(3).click()
             self.raise_()
             self.activateWindow()
             tab = self.current()
-            if report:
+            if saved:
+                self._flash(f"Đã lưu bản in cạnh file gốc: {saved}" + (f" ({report})" if report else ""))
+            elif report:
                 self._flash(f"Đã nhận bản in: {report}")
             if tab:
-                tab.from_spool = True
+                tab.from_spool = not saved
                 if self.auto_sign:
                     QTimer.singleShot(300, self, lambda: self.current() is tab and self.digital_sign(tab))
+
+    def from_open_word(self):
+        """1.0.26: bảo Word đang mở xuất tài liệu đang làm việc sang PDF (nhanh, đúng khổ giấy, chữ nét như bản gốc),
+        lưu ngay cạnh file Word gốc rồi mở trong phần mềm."""
+        from .office_live import LiveError, export_active_word
+        from .ui_sign import busy
+        try:
+            pdf, src = busy(self, "Đang chuyển tài liệu đang mở trong Word sang PDF…", export_active_word)
+        except LiveError as e:
+            QMessageBox.information(self, APP_NAME, str(e))
+            return None
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Không chuyển được tài liệu Word đang mở:\n{e}")
+            return None
+        beside = bool(src) and os.path.dirname(pdf) == os.path.dirname(src)
+        if beside:
+            tab = self._open_one(pdf)
+            self.settings.setValue("last_dir", os.path.dirname(pdf))
+            self._flash(f"Đã lưu PDF cạnh file Word gốc: {pdf}")
+        else:                                      # tài liệu chưa lưu lần nào: mở bản tạm, người dùng tự Lưu thành
+            with open(pdf, "rb") as f:
+                doc = PdfDocument(data=f.read())
+            doc.path = None
+            name = os.path.splitext(os.path.basename(src))[0] if src else "Tai_lieu_Word"
+            tab = self.add_document(doc, name + ".pdf")
+            doc.modified = True
+            self._flash("Tài liệu Word chưa được lưu – bấm Lưu (Ctrl+S) để chọn nơi lưu bản PDF.")
+        self._update_state()
+        return tab
+
+    def _spool_save_beside(self, kind: str, path: str) -> str | None:
+        """1.0.26: bản in từ Word / Excel / PowerPoint -> lưu ngay vào thư mục chứa file gốc (tên file gốc .pdf,
+        trùng thì thêm _2…). Không tìm được file gốc (chưa lưu lần nào, đã đóng Office…) -> None (giữ cách cũ)."""
+        if self.settings.value("spool/save_beside", True) in (False, "false"):
+            return None
+        from .office_live import find_printed_source, save_beside
+        from .ui_sign import busy
+        hint = getattr(self.spool, "names", {}).pop(path, "") if getattr(self, "spool", None) else ""
+        try:
+            src = busy(self, "Đang tìm thư mục của file gốc…", lambda: find_printed_source(kind, hint))
+        except Exception:
+            src = None
+        if not src:
+            return None
+        saved = save_beside(path, src)
+        if saved:
+            self.settings.setValue("last_dir", os.path.dirname(saved))
+        return saved
 
     # ---------- giai đoạn 3: con dấu, chữ ký ảnh ----------
     def _init_library(self):
@@ -5956,8 +6019,13 @@ class MainWindow(QMainWindow):
         return openable(path)
 
     def dragEnterEvent(self, ev):
-        if any(self._openable(u.toLocalFile()) for u in ev.mimeData().urls()):
+        files = [u.toLocalFile() for u in ev.mimeData().urls()]
+        if any(self._openable(f) for f in files):
             ev.acceptProposedAction()
+            from .office import is_office_file
+            if any(is_office_file(f) for f in files):     # 1.0.26: kéo Word vào -> khởi động sẵn PowerShell
+                from .office_server import warm_up
+                warm_up()
 
     def dropEvent(self, ev):
         paths = [u.toLocalFile() for u in ev.mimeData().urls() if self._openable(u.toLocalFile())]

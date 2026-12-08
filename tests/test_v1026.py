@@ -1,0 +1,182 @@
+"""1.0.26: in sắc nét, bản in từ Word lưu cạnh file gốc, chuyển Word nhanh hơn (Office chạy nền, chuyển ngay khi thả)."""
+import os
+import shutil
+import threading
+import time
+
+import pymupdf
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from app import office, office_live, office_server, printing
+from app.document import PdfDocument
+from app.mainwindow import MainWindow
+
+from .conftest import _font_page
+from .test_gui import _Settings, pump
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture
+def win(qapp, monkeypatch):
+    monkeypatch.setattr("app.mainwindow.QSettings", lambda *a: _Settings())
+    w = MainWindow()
+    w.resize(1280, 860)
+    w.show()
+    qapp.processEvents()
+    yield w
+    for i in range(w.tabs.count()):
+        w.tabs.widget(i).doc.modified = False
+    w.close()
+
+
+@pytest.fixture
+def text_pdf(tmp_path):
+    d = pymupdf.open()
+    _font_page(d)
+    p = tmp_path / "ban_in.pdf"
+    d.save(str(p))
+    return str(p)
+
+
+# ---------------------------------------------------------------- 1a. in sắc nét
+def test_print_crisp_no_gray_edges(tmp_path, qapp):
+    """Khi in thật: chữ không làm mịn viền (không có điểm xám quanh chữ) và mặc định 600 dpi."""
+    from PySide6.QtGui import QImage
+    assert printing.PrintOptions().max_dpi == 600
+    d = pymupdf.open()
+    pg = d.new_page(width=300, height=120)
+    pg.insert_text((20, 60), "Cong hoa xa hoi chu nghia Viet Nam", fontsize=12)
+    pg.draw_line((20, 80), (280, 85), width=0.6)
+    d.save(str(tmp_path / "t.pdf"))
+    doc = PdfDocument(str(tmp_path / "t.pdf"))
+    slot = printing.Slot(0, (0, 0, 300, 120), rotate=False, scale=1.0)
+    opts = printing.PrintOptions()
+
+    def grays(crisp):
+        img = printing.page_image(doc, slot, 300 / 72, opts, None, crisp).convertToFormat(QImage.Format_Grayscale8)
+        raw = bytes(img.constBits())
+        return sum(raw.count(bytes([v])) for v in range(41, 215))
+    assert grays(False) > 500                 # xem trước: vẫn làm mịn (đẹp trên màn hình)
+    assert grays(True) == 0                   # in: chữ, nét kẻ chỉ đen / trắng -> rõ nét
+
+
+# ---------------------------------------------------------------- 2. bản in lưu cạnh file gốc
+def test_clean_job_name():
+    assert office_live.clean_job_name("Microsoft Word - Báo cáo.docx") == "Báo cáo.docx"
+    assert office_live.clean_job_name(" To trinh.docx ") == "To trinh.docx"
+
+
+def test_pick_source(tmp_path):
+    a = tmp_path / "Báo cáo.docx"
+    b = tmp_path / "Bang.xlsx"
+    for f in (a, b):
+        f.write_bytes(b"x")
+    docs = [("word", False, str(a)), ("excel", True, str(b)), ("word", True, "Document1")]
+    assert office_live.pick_source("Microsoft Word - Báo cáo.docx", docs) == str(a)
+    assert office_live.pick_source("Báo cáo", docs) == str(a)                  # khớp theo tên không đuôi
+    assert office_live.pick_source("Khac.docx", docs) is None                 # có tên mà không khớp: không đoán
+    assert office_live.pick_source("", docs) == str(b)                        # không có tên: tài liệu đang làm việc
+    assert office_live.pick_source("", [("word", True, "Document1")]) is None  # chưa lưu lần nào
+
+
+def test_unique_pdf_beside(tmp_path):
+    src = tmp_path / "Tờ trình.docx"
+    src.write_bytes(b"x")
+    assert office_live.unique_pdf_beside(str(src)) == str(tmp_path / "Tờ trình.pdf")
+    (tmp_path / "Tờ trình.pdf").write_bytes(b"%PDF")
+    assert office_live.unique_pdf_beside(str(src)) == str(tmp_path / "Tờ trình_2.pdf")   # không ghi đè
+
+
+def test_spool_open_saved_beside_original(win, qapp, text_pdf, tmp_path, monkeypatch):
+    goc = tmp_path / "ho_so" / "Công văn.docx"
+    goc.parent.mkdir()
+    goc.write_bytes(b"x")
+    monkeypatch.setattr(office_live, "find_printed_source", lambda kind, hint="": str(goc))
+    root = tmp_path / "spool"
+    win.start_spool(str(root))
+    shutil.copy(text_pdf, root / "open" / "ban_in.pdf")
+    for _ in range(3):
+        win.spool.scan()
+        pump(qapp, 50)
+    saved = goc.parent / "Công văn.pdf"
+    assert saved.exists()
+    tab = win.current()
+    assert tab is not None and os.path.abspath(tab.doc.path) == str(saved) and not tab.from_spool
+
+
+def test_spool_not_found_keeps_old_behaviour(win, qapp, text_pdf, tmp_path, monkeypatch):
+    monkeypatch.setattr(office_live, "find_printed_source", lambda kind, hint="": None)
+    root = tmp_path / "spool"
+    win.start_spool(str(root))
+    shutil.copy(text_pdf, root / "open" / "ban_in.pdf")
+    for _ in range(3):
+        win.spool.scan()
+        pump(qapp, 50)
+    tab = win.current()
+    assert tab is not None and tab.from_spool and os.path.dirname(tab.doc.path) == str(root / "inbox")
+    called = []
+    monkeypatch.setattr(win, "save_as", lambda: called.append(1) or False)
+    win.save(tab)                               # Ctrl+S bản in chưa lưu: hỏi nơi lưu (trước: "chưa có thay đổi")
+    assert called
+
+
+def test_spool_mac_name_hint(tmp_path, qapp, text_pdf):
+    from app.spool import SpoolWatcher
+    w = SpoolWatcher(str(tmp_path / "sp"))
+    got = []
+    w.fileArrived.connect(lambda k, p: got.append(p))
+    shutil.copy(text_pdf, tmp_path / "sp" / "open" / "20261208-101500-Báo cáo.docx.pdf")
+    for _ in range(3):
+        w.scan()
+    assert got and w.names[got[0]] == "Báo cáo.docx"
+
+
+# ---------------------------------------------------------------- 3. chuyển nhanh
+def test_background_conversion_waited(tmp_path, monkeypatch):
+    """Thả file Word: chuyển ngay ở nền; mở file sau đó chờ đúng việc đang chạy, không chuyển lại."""
+    monkeypatch.setattr(office.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    gate = threading.Event()
+    calls = []
+
+    def fake_batch(jobs, kind):
+        calls.append([j["src"] for j in jobs])
+        gate.wait(5)
+        for j in jobs:
+            open(j["dst"], "wb").write(b"%PDF-1.4 ok")
+        return "Word.Application", {}
+    monkeypatch.setattr(office, "_via_com_batch", fake_batch)
+    monkeypatch.setattr(office, "to_pdf", lambda *a, **k: (_ for _ in ()).throw(AssertionError("không chuyển lại")))
+    src = tmp_path / "a.docx"
+    src.write_bytes(b"x")
+    xl = tmp_path / "b.xlsx"
+    xl.write_bytes(b"x")
+    assert office.start_background([str(src), str(xl)]) == 1       # Excel chờ tùy chọn sheet -> không chuyển trước
+    threading.Timer(0.3, gate.set).start()
+    t = time.monotonic()
+    pdf, how = office.cached_pdf(str(src))
+    assert os.path.exists(pdf) and time.monotonic() - t >= 0.2 and calls == [[str(src)]]
+
+
+def test_server_disabled_off_windows():
+    assert not office_server.enabled() or os.name == "nt"
+
+
+def test_parse_batch():
+    jobs = [{"dst": "/khong/co.pdf"}]
+    has, noapp, errs = office._parse_batch("NOAPP\tRetrieving the COM class factory 80040154", "", jobs)
+    assert not has
+    has, noapp, errs = office._parse_batch("ERR\t0\tFile hỏng\n", "", jobs)
+    assert has and noapp is None and errs == {0: "File hỏng"}
+
+
+def test_ps_scripts_safe_json():
+    """PowerShell 5.1: đọc mảng JSON không qua ống | (tránh bọc thêm một lớp mảng); Word ẩn không chạy macro."""
+    for s in (office._PS, office_server._PS_SERVER):
+        assert "ConvertFrom-Json -InputObject" in s and "AutomationSecurity = 3" in s

@@ -29,5 +29,8 @@ foreach ($p in $printers) {
   Add-Printer -Name $p.Name -DriverName "Microsoft Print to PDF" -PortName $port
   # khổ giấy mặc định A4 (máy mới cài Windows bản tiếng Anh hay để Letter -> văn bản A4 bị in sai khổ)
   try { Set-PrintConfiguration -PrinterName $p.Name -PaperSize A4 } catch { Write-Warning "Khong dat duoc kho A4: $_" }
+  # 1.0.26: giữ lại lệnh đã in -> phần mềm đọc được tên tài liệu vừa in (tìm thư mục file gốc để lưu bản PDF cạnh đó),
+  # đọc xong phần mềm tự xóa lệnh khỏi hàng đợi. Máy in Khay ghép không cần.
+  if ($p.Dir -ne "tray") { try { Set-Printer -Name $p.Name -KeepPrintedJobs $true } catch { Write-Warning "Khong bat duoc KeepPrintedJobs: $_" } }
   Write-Host "Da tao may in: $($p.Name) -> $dir"
 }

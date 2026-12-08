@@ -7,6 +7,7 @@ hoặc mở để ký. Dùng QFileSystemWatcher (báo khi có thay đổi) -> kh
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QTimer, Signal
@@ -39,6 +40,7 @@ class SpoolWatcher(QObject):
         self._watch.directoryChanged.connect(lambda *_: self._timer.start())
         self._timer = QTimer(self, singleShot=True, interval=400, timeout=self.scan)
         self._sizes: dict[str, int] = {}
+        self.names: dict[str, str] = {}      # 1.0.26: file đã nhận -> tên tài liệu gốc (macOS PDF Services gửi kèm)
         self.scan()
 
     def scan(self):
@@ -68,6 +70,9 @@ class SpoolWatcher(QObject):
                     pending = True
                     continue
                 self._sizes.pop(src, None)
+                m = re.match(r"^\d{8}-\d{6}-(.+)\.pdf$", name, re.I)    # macOS: <ngày>-<giờ>-<tên tài liệu>.pdf
+                if m and m.group(1) != "Ban_in":
+                    self.names[dst] = m.group(1)
                 self.fileArrived.emit(kind, dst)
         if pending:
             self._timer.start()

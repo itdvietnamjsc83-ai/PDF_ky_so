@@ -276,6 +276,8 @@ class TrayDialog(QDialog):
         if not ask or getattr(self, "quiet", False):
             return {p: "" if default == "color" else default for p in office}
         from .ui_import import ImportOptionsDialog
+        from .office import start_background
+        start_background(office)                   # 1.0.26: chuyển ngay ở nền trong lúc xem bảng tùy chọn
         dlg = ImportOptionsDialog(self, office, st, purpose="tray")
         self._import_dlg = dlg
         if dlg.exec() != QDialog.Accepted:

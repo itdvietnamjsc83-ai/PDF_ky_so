@@ -34,7 +34,7 @@ class PrintOptions:
     notes: bool = False
     reverse: bool = False
     subset: str = "all"               # all | odd | even
-    max_dpi: int = 300
+    max_dpi: int = 600                # 1.0.26: 600 dpi (trước 300) – bằng độ phân giải máy in laser văn phòng
 
 
 @dataclass
@@ -167,13 +167,20 @@ def sheet_size(paper_pt, sheet: Sheet) -> tuple[float, float]:
     return (ph, pw) if sheet.landscape else (pw, ph)
 
 
-def page_image(doc, slot: Slot, px_per_pt: float, opts: PrintOptions, cache: dict | None = None) -> QImage:
-    """Ảnh trang đúng cỡ sẽ vẽ trên tờ (đã xoay, đen trắng nếu chọn)."""
+# 1.0.26 – in sắc nét: khi in thật, chữ và nét kẻ KHÔNG làm mịn viền (khử răng cưa). Làm mịn chỉ đẹp trên màn hình;
+# trên giấy, viền chữ thành các điểm xám -> máy in laser tạo lưới chấm -> chữ trông mờ, kém nét hơn in từ Word.
+# Ảnh (logo, ảnh chụp) vẫn làm mịn khi thu phóng.
+CRISP = {"no_smoothtext": True, "no_smoothpath": True}
+
+
+def page_image(doc, slot: Slot, px_per_pt: float, opts: PrintOptions, cache: dict | None = None,
+               crisp: bool = False) -> QImage:
+    """Ảnh trang đúng cỡ sẽ vẽ trên tờ (đã xoay, đen trắng nếu chọn). crisp: in thật (không làm mịn chữ, nét)."""
     sc = max(0.05, slot.scale * px_per_pt)
-    key = (slot.page, round(sc, 3), slot.rotate, opts.gray, opts.notes)
+    key = (slot.page, round(sc, 3), slot.rotate, opts.gray, opts.notes, crisp)
     if cache is not None and key in cache:
         return cache[key]
-    img = to_qimage(doc.render(slot.page, sc, for_print=True, notes=opts.notes))
+    img = to_qimage(doc.render(slot.page, sc, for_print=True, notes=opts.notes, **(CRISP if crisp else {})))
     if slot.rotate:
         img = img.transformed(QTransform().rotate(90))
     if opts.gray:
@@ -185,10 +192,10 @@ def page_image(doc, slot: Slot, px_per_pt: float, opts: PrintOptions, cache: dic
     return img
 
 
-def draw_sheet(p: QPainter, doc, sheet: Sheet, px_per_pt: float, opts: PrintOptions, cache=None):
+def draw_sheet(p: QPainter, doc, sheet: Sheet, px_per_pt: float, opts: PrintOptions, cache=None, crisp=False):
     """Vẽ một tờ lên painter đã đặt hệ tọa độ = point của tờ giấy."""
     for slot in sheet.slots:
-        img = page_image(doc, slot, px_per_pt, opts, cache)
+        img = page_image(doc, slot, px_per_pt, opts, cache, crisp)
         x, y, w, h = slot.rect
         p.drawImage(QRectF(x, y, w, h), img)
         if opts.border and opts.nup > 1:
@@ -276,7 +283,7 @@ def print_document(doc, printer, pages: list[int], opts: PrintOptions | None = N
             p.setViewport(0, 0, full.width(), full.height())
             p.setWindow(0, 0, int(round(sw)), int(round(shh)))
             p.setRenderHint(QPainter.SmoothPixmapTransform)
-            draw_sheet(p, doc, sh, dpi / 72, opts)
+            draw_sheet(p, doc, sh, dpi / 72, opts, crisp=True)
             p.restore()
             count += 1
             if progress is not None and progress(count, len(sheets)) is False:
@@ -286,7 +293,7 @@ def print_document(doc, printer, pages: list[int], opts: PrintOptions | None = N
     return count
 
 
-def print_pages(doc, printer, first: int, last: int, max_dpi: int = 300, notes: bool = True) -> int:
+def print_pages(doc, printer, first: int, last: int, max_dpi: int = 600, notes: bool = True) -> int:
     """Kiểu cũ: in trang first..last vừa khổ giấy."""
     return print_document(doc, printer, list(range(first, last + 1)),
                           PrintOptions(scale_mode="fit", notes=notes, max_dpi=max_dpi, auto_rotate=False))
