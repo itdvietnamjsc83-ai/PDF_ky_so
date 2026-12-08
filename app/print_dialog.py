@@ -77,6 +77,14 @@ class PrintDialog(QDialog):
         self.chk_notes = QCheckBox("In kèm biểu tượng ghi chú")
         f.addWidget(self.chk_gray, 3, 0, 1, 2)
         f.addWidget(self.chk_notes, 3, 2)
+        # 1.0.26: in vector (chỉ Windows) – chữ nét như in từ Word; mặc định tắt khi còn thử nghiệm
+        self.chk_vector = QCheckBox("In vector – nét nhất (thử nghiệm)")
+        self.chk_vector.setToolTip("Gửi chữ và nét kẻ dạng vector cho máy in (như Adobe, Foxit, Word): máy in tự in ở "
+                                   "độ phân giải cao nhất của nó.\nThiết lập riêng chọn trong Thuộc tính máy in (khay "
+                                   "giấy, chất lượng…) không áp dụng khi bật mục này.")
+        from .winprint import available as _vec_ok
+        self.chk_vector.setVisible(_vec_ok())
+        f.addWidget(self.chk_vector, 4, 0, 1, 3)
         left.addWidget(g)
 
         # ----- phạm vi in
@@ -249,6 +257,7 @@ class PrintDialog(QDialog):
         self.chk_rotate.setChecked(self._get("rotate", True))
         self.chk_center.setChecked(self._get("center", True))
         self.chk_gray.setChecked(self._get("gray", False))
+        self.chk_vector.setChecked(self._get("vector", False))
         self.chk_border.setChecked(self._get("border", False))
         sel(self.cb_duplex, self._get("duplex", "none"))
         self.chk_notes.setChecked(str(self.settings.value("print/notes", "false")).lower() == "true"
@@ -271,6 +280,7 @@ class PrintDialog(QDialog):
         st.setValue("printdlg/rotate", self.chk_rotate.isChecked())
         st.setValue("printdlg/center", self.chk_center.isChecked())
         st.setValue("printdlg/gray", self.chk_gray.isChecked())
+        st.setValue("printdlg/vector", self.chk_vector.isChecked())
         st.setValue("printdlg/border", self.chk_border.isChecked())
         st.setValue("printdlg/duplex", self.cb_duplex.currentData())
         st.setValue("printdlg/paper", self.cb_paper.currentText().split(" ")[0] if self.cb_paper.currentIndex() else "")
@@ -287,7 +297,8 @@ class PrintDialog(QDialog):
                             auto_rotate=self.chk_rotate.isChecked(), center=self.chk_center.isChecked(),
                             margin_mm=self.sp_margin.value(), border=self.chk_border.isChecked(),
                             gray=self.chk_gray.isChecked(), notes=self.chk_notes.isChecked(),
-                            reverse=self.chk_reverse.isChecked(), subset=self.cb_subset.currentData())
+                            reverse=self.chk_reverse.isChecked(), subset=self.cb_subset.currentData(),
+                            vector=not self.chk_vector.isHidden() and self.chk_vector.isChecked())
 
     def pages(self) -> list[int]:
         n = self.doc.page_count

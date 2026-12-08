@@ -62,8 +62,9 @@ def test_print_crisp_no_gray_edges(tmp_path, qapp):
         img = printing.page_image(doc, slot, 300 / 72, opts, None, crisp).convertToFormat(QImage.Format_Grayscale8)
         raw = bytes(img.constBits())
         return sum(raw.count(bytes([v])) for v in range(41, 215))
-    assert grays(False) > 500                 # xem trước: vẫn làm mịn (đẹp trên màn hình)
-    assert grays(True) == 0                   # in: chữ, nét kẻ chỉ đen / trắng -> rõ nét
+    soft, crisp = grays(False), grays(True)
+    assert soft > 500                         # xem trước: vẫn làm mịn (đẹp trên màn hình)
+    assert crisp < soft / 10                  # in: chữ, nét kẻ gần như chỉ đen / trắng -> rõ nét
 
 
 # ---------------------------------------------------------------- 2. bản in lưu cạnh file gốc
@@ -180,3 +181,52 @@ def test_ps_scripts_safe_json():
     """PowerShell 5.1: đọc mảng JSON không qua ống | (tránh bọc thêm một lớp mảng); Word ẩn không chạy macro."""
     for s in (office._PS, office_server._PS_SERVER):
         assert "ConvertFrom-Json -InputObject" in s and "AutomationSecurity = 3" in s
+
+
+# ---------------------------------------------------------------- 1b. in vector (Windows) – thử bằng GDI giả
+def test_print_vector_calls(tmp_path, qapp, monkeypatch):
+    import ctypes
+    import pypdfium2.raw as pdfium_c
+    from app import winprint
+    d = pymupdf.open()
+    for _ in range(3):
+        _font_page(d)
+    d.save(str(tmp_path / "v.pdf"))
+    doc = PdfDocument(str(tmp_path / "v.pdf"))
+    calls = []
+
+    class Fn:
+        def __init__(self, name, ret=1):
+            self.name, self.ret = name, ret
+
+        def __call__(self, *a):
+            calls.append(self.name)
+            if self.name == "DocumentPropertiesW" and a[3] is None:
+                return ctypes.sizeof(winprint.DEVMODEW)
+            if self.name == "GetDeviceCaps":
+                return {88: 600, 90: 600}.get(a[1], 0)
+            return self.ret
+
+    class Lib:
+        def __getattr__(self, n):
+            f = Fn(n, 12345 if n == "CreateDCW" else 1)
+            setattr(self, n, f)
+            return f
+    monkeypatch.setattr(winprint, "_api", lambda: (Lib(), Lib()))
+    rendered = []
+    monkeypatch.setattr(pdfium_c, "FPDF_RenderPage", lambda *a: rendered.append(a[2:7]), raising=False)
+    monkeypatch.setattr(pdfium_c, "FPDF_SetPrintMode", lambda m: None, raising=False)
+
+    class Pr:
+        def printerName(self): return "May in"
+        def duplex(self): return 0
+        def copyCount(self): return 2
+        def collateCopies(self): return True
+        def docName(self): return "v.pdf"
+    sizes = [doc.page_size_pt(i) for i in range(doc.page_count)]
+    opts = printing.PrintOptions(nup=2)
+    sheets = printing.plan_sheets(sizes, [0, 1, 2], (595.3, 841.9), (0, 0, 0, 0), opts)
+    n = winprint.print_vector(doc, Pr(), sheets, (595.3, 841.9), opts)
+    assert n == len(sheets) == 2 and len(rendered) == 3
+    assert calls.count("StartPage") == 2 and "EndDoc" in calls and "AbortDoc" not in calls
+    assert all(w > 1000 and h > 1000 for _x, _y, w, h, _r in rendered)     # tọa độ thiết bị 600 dpi

@@ -34,6 +34,7 @@ class PrintOptions:
     notes: bool = False
     reverse: bool = False
     subset: str = "all"               # all | odd | even
+    vector: bool = False              # 1.0.26: Windows – in vector (PDFium vẽ thẳng lên máy in), xem winprint.py
     max_dpi: int = 600                # 1.0.26: 600 dpi (trước 300) – bằng độ phân giải máy in laser văn phòng
 
 
@@ -265,6 +266,14 @@ def print_document(doc, printer, pages: list[int], opts: PrintOptions | None = N
     sz = printer.pageLayout().fullRect(QPageLayout.Point)
     paper = paper_pt or (sz.width(), sz.height())
     sheets = plan_sheets([doc.page_size_pt(i) for i in range(doc.page_count)], pages, paper, margins, opts)
+    if opts.vector and doc.can_print_high:
+        from PySide6.QtPrintSupport import QPrinter
+        from . import winprint
+        if winprint.available() and printer.outputFormat() == QPrinter.NativeFormat and printer.printerName():
+            try:
+                return winprint.print_vector(doc, printer, sheets, paper, opts, progress)
+            except winprint.NotStarted:
+                pass                             # chưa bắt đầu in được -> in như thường (ảnh 600 dpi)
     printer.setFullPage(True)
     printer.setPageOrientation(QPageLayout.Landscape if sheets[0].landscape else QPageLayout.Portrait)
     dpi = min(printer.resolution(), max_dpi)
