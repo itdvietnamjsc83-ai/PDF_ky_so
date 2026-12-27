@@ -886,6 +886,42 @@ class PdfDocument:
             out.append((min(xs), min(ys), max(xs), max(ys)))
         return out
 
+    def text_line_rects(self, i: int, tp, index: int, count: int) -> list[tuple[float, float, float, float]]:
+        """Khung bôi chọn theo DÒNG (pt hiển thị): mỗi dòng một dải liền, cao đều theo phông
+        (khung "rộng" của PDFium = ascent..descent), không thụt thò theo từng chữ / từng cụm chữ."""
+        lines: list[list[float]] = []            # [x0, y0, x1, y1]
+        try:
+            for k in range(index, index + count):
+                try:
+                    tl, tb, tr, tt = tp.get_charbox(k)
+                    ll, lb, lr, lt = tp.get_charbox(k, loose=True)
+                except Exception:
+                    continue
+                if tr - tl <= 0 and tt - tb <= 0:          # ký tự sinh thêm (xuống dòng) – không có khung
+                    continue
+                th = tt - tb
+                # khung rộng hỏng (phông khai báo ascent lạ): dùng khung chữ thật nới ra một chút
+                if lt - lb <= 0 or (th > 0 and lt - lb > 4 * th):
+                    pad = max(th * 0.25, 0.5)
+                    ll, lb, lr, lt = tl, tb - pad, tr, tt + pad
+                pts = [self.user_to_display(i, x, y) for x, y in ((ll, lb), (lr, lt))]
+                x0, x1 = sorted((pts[0][0], pts[1][0]))
+                y0, y1 = sorted((pts[0][1], pts[1][1]))
+                cur = lines[-1] if lines else None
+                if cur is not None:
+                    ov = min(cur[3], y1) - max(cur[1], y0)
+                    h = min(cur[3] - cur[1], y1 - y0)
+                    if ov > 0.5 * h and x0 > cur[0] - 2 * max(h, 1.0):   # cùng dòng (chồng dọc, không quay lại đầu)
+                        cur[0], cur[1] = min(cur[0], x0), min(cur[1], y0)
+                        cur[2], cur[3] = max(cur[2], x1), max(cur[3], y1)
+                        continue
+                lines.append([x0, y0, x1, y1])
+        except Exception:
+            lines = []
+        if not lines:
+            return self.text_rects(i, tp, index, count)
+        return [tuple(r) for r in lines]
+
     def search_hits(self, text: str, match_case: bool = False) -> list[tuple[int, list]]:
         """Mọi chỗ tìm thấy trong tài liệu: [(trang, [khung hiển thị của chỗ đó...])] theo thứ tự đọc."""
         hits = []

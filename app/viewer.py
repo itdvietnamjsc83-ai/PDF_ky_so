@@ -12,7 +12,7 @@ import math
 from collections import OrderedDict
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QTransform, QWheelEvent
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QTransform, QWheelEvent
 from PySide6.QtWidgets import QScrollArea, QWidget
 
 from .document import PdfDocument
@@ -674,7 +674,7 @@ class PageView(QScrollArea):
             return
         page, start, count = self.text_sel
         tp = self._textpage(page)
-        rects = self.doc.text_rects(page, tp, start, count) if tp is not None else []
+        rects = self.doc.text_line_rects(page, tp, start, count) if tp is not None else []
         self.set_marks("select", {page: rects} if rects else None)
 
     def select_word(self, page: int, x: float, y: float) -> bool:
@@ -762,6 +762,14 @@ class PageView(QScrollArea):
                     continue
                 r = self._rects[i]
                 if r.bottom() < area.top() or r.top() > area.bottom():
+                    continue
+                if kind == "select":
+                    # gộp các dải thành một hình rồi tô một lần: chỗ chồng nhau không đậm hơn
+                    path = QPainterPath()
+                    path.setFillRule(Qt.WindingFill)
+                    for x0, y0, x1, y1 in rects:
+                        path.addRect(QRectF(r.left() + x0 * s, r.top() + y0 * s, (x1 - x0) * s, (y1 - y0) * s))
+                    p.drawPath(path.simplified())
                     continue
                 for x0, y0, x1, y1 in rects:
                     p.drawRect(QRectF(r.left() + x0 * s - 1, r.top() + y0 * s - 1,

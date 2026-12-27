@@ -230,3 +230,32 @@ def test_print_vector_calls(tmp_path, qapp, monkeypatch):
     assert n == len(sheets) == 2 and len(rendered) == 3
     assert calls.count("StartPage") == 2 and "EndDoc" in calls and "AbortDoc" not in calls
     assert all(w > 1000 and h > 1000 for _x, _y, w, h, _r in rendered)     # tọa độ thiết bị 600 dpi
+
+
+def test_text_selection_is_one_even_band_per_line(tmp_path):
+    """Bôi đen chữ: mỗi dòng một dải liền, cao đều – kể cả khi dòng gồm nhiều cụm phông (đậm/nghiêng)."""
+    import pymupdf
+    from app.document import PdfDocument
+    src = tmp_path / "cum.pdf"
+    d = pymupdf.open()
+    p = d.new_page(width=595, height=842)
+    for y in (100, 118):
+        x = 72
+        for i, w in enumerate("Hop dong mua ban so 123, ngay (gia tri: yeu cau) ...".split()):
+            f = "tibo" if i % 3 == 1 else "tiro"
+            p.insert_text((x, y), w, fontsize=13, fontname=f)
+            x += pymupdf.get_text_length(w + " ", fontname=f, fontsize=13)
+    d.save(str(src))
+    doc = PdfDocument(str(src))
+    tp = doc.page(0).get_textpage()
+    try:
+        n = tp.count_chars()
+        assert len(doc.text_rects(0, tp, 0, n)) > 4            # PDFium cắt nhiều khung lởm chởm
+        rects = doc.text_line_rects(0, tp, 0, n)
+        assert len(rects) == 2                                   # đúng 2 dòng -> 2 dải
+        (a0, a1, a2, a3), (b0, b1, b2, b3) = rects
+        assert abs((a3 - a1) - (b3 - b1)) < 0.2                  # cao đều
+        assert a1 < 100 - 9 and a3 > 100 + 2                     # phủ trọn chữ hoa và phần chân chữ
+        assert abs(a0 - b0) < 0.5 and a2 > 260
+    finally:
+        tp.close()
