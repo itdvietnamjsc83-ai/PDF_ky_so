@@ -66,6 +66,7 @@ P = {
     "moon": '<path d="M15.5 12.5A6 6 0 0 1 7.5 4.5a6 6 0 1 0 8 8z"/>',
     "close": '<path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/>',
     "plus": '<path d="M10 4.5v11M4.5 10h11"/>',
+    "camera": '<path d="M2.5 7.5A1.5 1.5 0 0 1 4 6h2.2l1.3-2h5l1.3 2H16a1.5 1.5 0 0 1 1.5 1.5V15A1.5 1.5 0 0 1 16 16.5H4A1.5 1.5 0 0 1 2.5 15z"/><circle cx="10" cy="11" r="3"/>',
     "info": '<circle cx="10" cy="10" r="7"/><path d="M10 9v5M10 6.2v.3"/>',
     "home": '<path d="M3.5 9 10 3.5 16.5 9M5 8v8h3.5v-4.5h3V16H15V8"/>',
     "gear": '<circle cx="10" cy="10" r="2.5"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"/>',
@@ -108,7 +109,7 @@ SEAL_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle
 # lệnh -> nhóm màu ô (theo mẫu giao diện: đỏ = ký/dấu, xanh = file/trang, lá = kiểm tra, tím = sửa, vàng = bảo vệ)
 TILE_OF = {
     "open": "blue", "fromword": "blue", "save": "blue", "saveas": "blue", "fileinfo": "gray", "print": "gray", "undo": "gray", "redo": "gray", "tray": "violet",
-    "image": "green", "protect": "amber", "mail": "blue",
+    "image": "green", "snapshot": "blue", "protect": "amber", "mail": "blue",
     "edittext": "violet", "textbox": "violet", "hand": "violet", "note": "amber", "symbol": "green",
     "shape": "blue", "pen": "violet", "erase": "gray", "find": "blue",
     "insertpdf": "blue", "blank": "gray", "delete": "red", "rotateleft": "blue", "rotate": "blue",

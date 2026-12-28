@@ -231,7 +231,8 @@ class Placement:
         self.grab = None               # điểm nắm khi bắt đầu kéo (pt, so với góc trên-trái khung)
 
 
-DRAG_TOOLS = {"rect", "ellipse", "line", "arrow", "highlight", "erase", "textbox", "handarea", "shape", "scanedit"}
+DRAG_TOOLS = {"rect", "ellipse", "line", "arrow", "highlight", "erase", "textbox", "handarea", "shape", "scanedit",
+              "snapshot"}
 CLICK_TOOLS = {"check", "cross", "dot", "circle", "box", "boxcheck", "note", "edittext"}
 POLY_TOOLS = {"polyline", "polygon"}
 LINE_KINDS = {"line", "arrow", "darrow", "curve", "carrow"}
@@ -1696,8 +1697,8 @@ class PageView(QScrollArea):
             if self._mag:
                 self._paint_magnifier(p)
             return
-        color = QColor("#005fb8" if t.kind in ("textbox", "handarea", "scanedit") else t.color)
-        pen = QPen(color, max(1.0, t.width * s), Qt.SolidLine if t.kind not in ("textbox", "handarea", "scanedit")
+        color = QColor("#005fb8" if t.kind in ("textbox", "handarea", "scanedit", "snapshot") else t.color)
+        pen = QPen(color, max(1.0, t.width * s), Qt.SolidLine if t.kind not in ("textbox", "handarea", "scanedit", "snapshot")
                    else Qt.DashLine, Qt.RoundCap, Qt.RoundJoin)
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
@@ -1739,6 +1740,9 @@ class PageView(QScrollArea):
             p.drawEllipse(rect)
         elif t.kind == "highlight":
             p.fillRect(rect, QColor(255, 230, 0, 110))
+        elif t.kind == "snapshot":                        # chụp vùng: khung xanh nét đứt, nền xanh rất nhạt
+            p.fillRect(rect, QColor(0, 95, 184, 28))
+            p.drawRect(rect)
         else:
             p.drawRect(rect)
 

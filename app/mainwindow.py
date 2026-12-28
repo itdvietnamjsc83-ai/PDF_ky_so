@@ -26,11 +26,12 @@ MODES = [
          ("fromword", "Từ Word đang mở", "word", 0), ("save", "Lưu", "save", 0),
          ("saveas", "Lưu thành…", "saveas", 0), ("print", "In", "print", 0)],
         [("undo", "Hoàn tác", "undo", 0), ("redo", "Làm lại", "redo", 0)],
-        [("tray", "Khay ghép", "merge", 0), ("image", "Chèn ảnh", "image", 0), ("protect", "Lưu có bảo vệ", "lock", 0),
+        [("tray", "Khay ghép", "merge", 0), ("image", "Chèn ảnh", "image", 0), ("snapshot", "Chụp vùng", "camera", 0),
+         ("protect", "Lưu có bảo vệ", "lock", 0),
          ("fileinfo", "Thông tin file", "info", 0)]]),
     ("edit", "Chỉnh sửa", [
         [("select", "Chọn", "select", 0), ("edittext", "Sửa chữ", "text", 0), ("textbox", "Hộp chữ", "textbox", 0),
-         ("hand", "Chữ viết tay", "hand", 0), ("image", "Ảnh", "image", 0)],
+         ("hand", "Chữ viết tay", "hand", 0), ("image", "Ảnh", "image", 0), ("snapshot", "Chụp vùng", "camera", 0)],
         [("note", "Ghi chú", "note", 0), ("notes", "DS ghi chú", "notelist", 0), ("symbol", "Ký hiệu", "check", 0),
          ("shape", "Hình vẽ", "shape", 0), ("pen", "Vẽ tay", "pen", 0)],
         [("erase", "Tẩy vùng", "erase", 0), ("find", "Tìm & thay", "search", 0)]]),
@@ -74,7 +75,7 @@ READY = {"open", "openwin", "fromword", "save", "saveas", "fileinfo", "print", "
          "edittext", "textbox", "hand", "note", "symbol", "shape", "pen", "erase", "find",
          "protect", "password", "printperm", "presets", "batchsign", "flow", "compare", "stamptext", "compress",
          "batchxl", "autofolder", "history", "backup", "toc", "license", "about", "clearhistory",
-         "select", "notes", "colormode", "importopts"}
+         "select", "notes", "colormode", "importopts", "snapshot"}
 # dùng được cả khi hết hạn dùng thử / chưa kích hoạt (chỉ xem, in, kiểm tra chữ ký)
 FREE_CMDS = {"open", "openwin", "print", "verify", "license", "about", "history", "undo", "redo", "clearhistory", "select",
              "notes", "importopts"}
@@ -101,6 +102,8 @@ CMD_LABEL = {cmd: label for _, _, groups in MODES for g in groups for cmd, label
 SIG_SAFE_CMDS = {"undo", "redo", "flow"}
 NO_DOC_OK = {"open", "tray", "trayadd", "traytabs", "merge", "mergesign"}
 PHASE_OF: dict = {}
+ITEMS_MIME = "application/x-pdfkyso-items"
+SNAP_MIME = "application/x-pdfkyso-snapshot"   # ảnh chụp vùng: kèm kích thước thật (pt)
 
 
 class PageJump(QWidget):
@@ -2646,7 +2649,7 @@ class MainWindow(QMainWindow):
         elif cmd == "seam":
             self.seam_dialog(tab)
             return
-        elif cmd in ("textbox", "note", "erase", "edittext"):
+        elif cmd in ("textbox", "note", "erase", "edittext", "snapshot"):
             self.start_tool(cmd)
             return
         elif cmd in ("symbol", "shape", "pen"):
@@ -2909,19 +2912,28 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
 
+        commit = self._image_committer(tab, img, path if is_jpeg else None)
+        self.begin_image_placement(tab, img, commit, width_pt=width_pt,
+                                   label="Ảnh (kích thước thật)" if width_pt else "Ảnh", scope=True, remove_bg=True)
+
+    def _image_committer(self, tab, img, jpeg_path: str | None = None, lossless: bool = False, done_msg: str = ""):
+        """Hàm commit(page, rect, ảnh_đã_xử_lý, góc, lớp, phạm_vi) dùng chung cho Chèn ảnh và Dán ảnh.
+        jpeg_path: file JPEG gốc (chèn thẳng, không nén lại). lossless: không đổi sang JPEG (ảnh chụp vùng có chữ,
+        nét mảnh -> giữ nét như bản gốc)."""
         def commit(page, rect, src, angle, layer, scope):
             doc = tab.doc
             pages = self._scope_pages(tab, page, scope)
             o = self.img_opts
             # giới hạn 300 dpi theo kích thước đặt -> file không phình to
             max_w = max(1, int(self._unrotated_width_pt(rect, src, angle) / 72 * 300))
-            if len(pages) == 1 and is_jpeg and o.opacity >= 100 and not o.remove_bg and img.width() <= max_w * 1.2:
-                with open(path, "rb") as f:
+            if len(pages) == 1 and jpeg_path and o.opacity >= 100 and not o.remove_bg and img.width() <= max_w * 1.2:
+                with open(jpeg_path, "rb") as f:
                     doc.insert_image(page, rect, b"", 0, 0, jpeg=f.read(), angle=angle, layer=layer)
             else:
-                if src.width() > max_w:
+                if src.width() > max_w * (1.05 if lossless else 1):
                     src = src.scaledToWidth(max_w, Qt.SmoothTransformation)
-                if len(pages) == 1 and not img.hasAlphaChannel() and o.opacity >= 100 and not o.remove_bg:
+                if len(pages) == 1 and not lossless and not img.hasAlphaChannel() and o.opacity >= 100 \
+                        and not o.remove_bg:
                     # ảnh không trong suốt -> lưu JPEG chất lượng cao, nhỏ hơn nhiều
                     from PySide6.QtCore import QBuffer, QIODevice
                     buf = QBuffer()
@@ -2936,10 +2948,8 @@ class MainWindow(QMainWindow):
             self._update_state()
             self._flash(self._layer_note(doc, page, layer) or
                         (f"Đã chèn ảnh lên {len(pages)} trang. Ctrl+Z để hoàn tác." if len(pages) > 1 else
-                         "Đã chèn ảnh. Bấm vào ảnh để sửa, Ctrl+Z để hoàn tác."))
-
-        self.begin_image_placement(tab, img, commit, width_pt=width_pt,
-                                   label="Ảnh (kích thước thật)" if width_pt else "Ảnh", scope=True, remove_bg=True)
+                         done_msg or "Đã chèn ảnh. Bấm vào ảnh để sửa, Ctrl+Z để hoàn tác."))
+        return commit
 
     # ---------- tùy chọn ảnh: lớp, độ đậm, xoay, xóa nền, nhiều trang ----------
     @staticmethod
@@ -3336,6 +3346,9 @@ class MainWindow(QMainWindow):
                      "quanh chữ cần sửa.", False, True),
         "scanedit": ("Sửa chữ trên trang scan", "Kéo khung quanh chữ cần sửa: phần mềm phủ màu nền giấy rồi cho gõ chữ "
                      "mới đúng chỗ, cùng cỡ.", False, False),
+        "snapshot": ("Chụp vùng", "Kéo khung quanh vùng cần chụp (hình, bảng, chữ ký…). Ảnh chụp được nhớ vào bộ nhớ "
+                     "tạm: sang trang khác, tab khác rồi Ctrl+V (hoặc bấm phải → Dán tại đây) để dán, kéo vào chỗ "
+                     "muốn đặt rồi Enter. Dán được cả sang Word, Zalo.", False, False),
         "rect": ("Hình chữ nhật", "Kéo để vẽ. Giữ Shift: hình vuông.", True, False),
         "ellipse": ("Hình elip", "Kéo để vẽ. Giữ Shift: hình tròn.", True, False),
         "line": ("Đường thẳng", "Kéo để vẽ. Giữ Shift: bắt góc 45°.", True, False),
@@ -3595,6 +3608,9 @@ class MainWindow(QMainWindow):
                     self._erase_preview(tab, page, region, e)
                     return
                 self._apply_erase(tab, page, region, e)
+            elif kind == "snapshot":
+                self.snapshot_region(tab, page, data)
+                return
             elif kind == "textbox":
                 if not self._text_box(tab, page, data):
                     return
@@ -4675,6 +4691,11 @@ class MainWindow(QMainWindow):
         can_edit = tab.doc.can_modify and tab.doc.page_kind(page) == "text" and self._run_at_cached(tab.doc, page, x, y)
         a_edit = m.addAction("Sửa chữ tại đây…")
         a_edit.setEnabled(bool(can_edit))
+        m.addSeparator()
+        a_snap = m.addAction(icon("camera", self.colors["text"]), "Chụp vùng (sao chép một vùng thành ảnh)")
+        a_snap.setEnabled(tab.doc.can_copy)
+        a_paste = m.addAction("Dán tại đây\tCtrl+V")
+        a_paste.setEnabled(tab.doc.can_modify and self._can_paste())
         a_clear = m.addAction("Bỏ chọn\tEsc")
         a_clear.setEnabled(bool(sel))
         act = m.exec(gpos)
@@ -4695,21 +4716,38 @@ class MainWindow(QMainWindow):
                 self._update_state()
         elif act is a_clear:
             v.clear_text_selection()
+        elif act is a_snap:
+            v.clear_text_selection()
+            self.start_tool("snapshot")
+        elif act is a_paste:
+            self.clipboard_action(tab, "paste", at=(page, x, y))
 
-    def clipboard_action(self, tab, act: str):
+    def _can_paste(self) -> bool:
+        from PySide6.QtWidgets import QApplication
+        md = QApplication.clipboard().mimeData()
+        if md is not None and (md.hasFormat(ITEMS_MIME) or self._clipboard_image(md) is not None):
+            return True
+        return bool(getattr(self, "_clip", None) or getattr(self, "_img_clip", None))
+
+    def clipboard_action(self, tab, act: str, at: tuple | None = None):
+        """Ctrl+C / X / V / D. at = (trang, x, y): dán đúng chỗ bấm phải (mặc định: chỗ con trỏ chuột)."""
         from PySide6.QtCore import QMimeData
         from PySide6.QtWidgets import QApplication
         from . import items
         import json as _json
-        mime = "application/x-pdfkyso-items"
+        mime = ITEMS_MIME
         if act == "copy" and tab.view.placement is None and tab.view.text_sel and self.copy_selected_text(tab):
+            return
+        if act in ("copy", "cut", "dup") and self._copy_selected_image(tab, act):
             return
         if act in ("copy", "cut", "dup"):
             specs, page = self._selection_specs(tab)
             if not specs:
-                self._flash("Hãy chọn nội dung cần sao chép (bấm vào, hoặc kéo khung quanh nhiều nội dung).")
+                self._flash("Hãy chọn nội dung cần sao chép (bấm vào, kéo khung quanh nhiều nội dung, hoặc dùng "
+                            "Chụp vùng để chụp một vùng bất kỳ).")
                 return
             self._clip = {"specs": specs, "page": page, "doc": id(tab.doc)}
+            self._img_clip = None
             md = QMimeData()
             md.setData(mime, _json.dumps({"specs": specs}).encode())
             md.setText(" ".join(sp.get("text", "") for sp in specs if sp.get("text")))
@@ -4728,13 +4766,20 @@ class MainWindow(QMainWindow):
                 clip = dict(clip or {}, specs=_json.loads(bytes(md.data(mime)).decode())["specs"])
             except Exception:
                 pass
+        elif self._clipboard_image(md) is not None:          # ảnh chụp vùng / ảnh chép từ ứng dụng khác
+            self.paste_image(tab, at)
+            return
         if not clip or not clip.get("specs"):
+            if not self._clipboard_image(None):
+                self._flash("Bộ nhớ tạm chưa có nội dung, ảnh hay vùng chụp nào để dán.")
+                return
+            self.paste_image(tab, at)
             return
         if tab.view.placement is not None:
             tab.view.commit_placement()
         if not self._writable(tab, "Dán nội dung"):
             return
-        page = tab.view.current_page()
+        page = tab.view.current_page() if at is None else at[0]
         same = clip.get("doc") == id(tab.doc) and clip.get("page") == page
         new = items.paste_items(tab.doc, page, clip["specs"], *((12, 12) if same else (0, 0)))
         tab.refresh()
@@ -4748,6 +4793,154 @@ class MainWindow(QMainWindow):
             group = [x for x in items.find_items(tab.doc, page) if x.id in {s["id"] for s in new}]
             if len(group) > 1:
                 self._select_group(tab, page, group)
+
+    # --- chụp vùng (biểu tượng máy ảnh) & dán ảnh ---
+    @staticmethod
+    def render_region(doc, page: int, rect, dpi: float = 300, max_px: int = 36_000_000) -> QImage:
+        """Ảnh của vùng (x0, y0, x1, y1) pt trên trang, như đang hiển thị (chữ, hình, dấu, chữ ký…), mặc định 300 dpi."""
+        from .viewer import to_qimage
+        pw, ph = doc.page_size_pt(page)
+        x0, y0 = max(0.0, min(rect[0], rect[2])), max(0.0, min(rect[1], rect[3]))
+        x1, y1 = min(pw, max(rect[0], rect[2])), min(ph, max(rect[1], rect[3]))
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return QImage()
+        scale = dpi / 72
+        px = (x1 - x0) * (y1 - y0) * scale * scale
+        if px > max_px:                                    # vùng quá to: hạ dpi cho vừa bộ nhớ
+            scale *= (max_px / px) ** 0.5
+        bm = doc.render(page, scale, crop=(x0, ph - y1, pw - x1, y0), notes=False)
+        return to_qimage(bm)
+
+    def snapshot_region(self, tab, page: int, rect) -> bool:
+        """Chụp vùng vừa kéo -> bộ nhớ tạm (trong phần mềm + của máy để dán sang Word, Zalo…)."""
+        if not tab.doc.can_copy:
+            QMessageBox.information(self, APP_NAME, "Người gửi đã khóa quyền sao chép nội dung của file này – "
+                                    "không chụp vùng được.")
+            return False
+        x0, y0, x1, y1 = rect
+        if abs(x1 - x0) < 3 or abs(y1 - y0) < 3:
+            self._flash("Hãy giữ chuột và kéo khung quanh vùng cần chụp.")
+            return False
+        img = self.render_region(tab.doc, page, rect)
+        if img.isNull():
+            return False
+        w_pt, h_pt = abs(x1 - x0), abs(y1 - y0)
+        pw, ph = tab.doc.page_size_pt(page)
+        w_pt, h_pt = min(w_pt, pw), min(h_pt, ph)
+        self._set_image_clip(img, w_pt, h_pt)
+        mm = f"{w_pt / 72 * 25.4:.0f}×{h_pt / 72 * 25.4:.0f} mm"
+        self._flash(f"Đã chụp vùng {mm} vào bộ nhớ tạm – bấm vào trang / tab cần dán rồi Ctrl+V (hoặc bấm phải → "
+                    "Dán tại đây). Dán được cả sang Word, Zalo.")
+        return True
+
+    def _set_image_clip(self, img: QImage, w_pt: float, h_pt: float):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtWidgets import QApplication
+        import json as _json
+        self._clip = None
+        self._img_clip = {"img": img, "w_pt": w_pt, "h_pt": h_pt}
+        md = QMimeData()
+        md.setImageData(img)
+        md.setData(SNAP_MIME, _json.dumps({"w_pt": w_pt, "h_pt": h_pt, "w": img.width(), "h": img.height()}).encode())
+        QApplication.clipboard().setMimeData(md)
+
+    def _clipboard_image(self, md=None):
+        """(ảnh, rộng_pt | None) có thể dán: ảnh trong bộ nhớ tạm của máy (chụp vùng, ảnh chép từ Word, trình duyệt,
+        ảnh chụp màn hình…); md=None: chỉ xét ảnh chụp vùng còn nhớ trong phần mềm."""
+        import json as _json
+        clip = getattr(self, "_img_clip", None)
+        if md is None:
+            return (clip["img"], clip["w_pt"]) if clip else None
+        if md.hasFormat(SNAP_MIME):
+            try:
+                meta = _json.loads(bytes(md.data(SNAP_MIME)).decode())
+            except Exception:
+                meta = {}
+            if clip and clip["img"].width() == meta.get("w") and clip["img"].height() == meta.get("h"):
+                return clip["img"], clip["w_pt"]               # ảnh gốc 300 dpi, không qua chuyển đổi
+            img = QImage(md.imageData()) if md.hasImage() else QImage()
+            if not img.isNull():
+                return img, meta.get("w_pt")
+        if md.hasImage():
+            img = QImage(md.imageData())
+            if not img.isNull():
+                return img, None
+        if md.hasUrls():                                     # chép file ảnh trong Explorer / Finder
+            for u in md.urls():
+                f = u.toLocalFile()
+                if f.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif")):
+                    img = QImage(f)
+                    if not img.isNull():
+                        return img, None
+        return None
+
+    def _paste_point(self, tab, at=None):
+        """(trang, (x, y) | None): chỗ bấm phải, hoặc chỗ con trỏ chuột đang đứng trên trang, hoặc giữa phần trang
+        đang nhìn thấy."""
+        from PySide6.QtGui import QCursor
+        v = tab.view
+        if at is not None:
+            return at[0], (at[1], at[2])
+        hit = v.page_at(v.canvas.mapFromGlobal(QCursor.pos()))
+        if hit is None:
+            vp = v.viewport()
+            hit = v.page_at(v.canvas.mapFrom(vp, vp.rect().center()))
+        if hit is not None:
+            return hit[0], (hit[1], hit[2])
+        return v.current_page(), None
+
+    def paste_image(self, tab, at=None, offset: float = 0.0) -> bool:
+        """Dán ảnh trong bộ nhớ tạm: hiện khung đặt ảnh ngay chỗ con trỏ – kéo dời, kéo góc đổi cỡ, Enter để dán."""
+        from PySide6.QtWidgets import QApplication
+        got = self._clipboard_image(QApplication.clipboard().mimeData()) or self._clipboard_image(None)
+        if not got:
+            return False
+        if tab.view.placement is not None:
+            tab.view.commit_placement()
+        if not self._writable(tab, "Dán ảnh"):
+            return False
+        img, w_pt = got
+        page, center = self._paste_point(tab, at)
+        pw, ph = tab.doc.page_size_pt(page)
+        if w_pt:                                            # vùng chụp: giữ đúng kích thước thật, vừa trang
+            k = min(1.0, pw * 0.95 / w_pt, ph * 0.95 / max(1e-6, w_pt * img.height() / max(1, img.width())))
+            w_pt *= k
+        if center is not None and offset:
+            center = (center[0] + offset, center[1] + offset)
+        commit = self._image_committer(tab, img, lossless=True,
+                                       done_msg="Đã dán ảnh. Bấm vào ảnh để sửa, Ctrl+Z để hoàn tác.")
+        self.begin_image_placement(tab, img, commit, width_pt=w_pt, label="Dán ảnh", page=page, center=center,
+                                   scope=True, remove_bg=True)
+        self._flash("Kéo ảnh tới chỗ cần đặt, kéo góc để đổi cỡ, Enter hoặc nháy đúp để dán, Esc để bỏ.")
+        return True
+
+    def _copy_selected_image(self, tab, act: str) -> bool:
+        """Ảnh đang chọn trên trang (ảnh có sẵn trong file hoặc đã chèn) -> bộ nhớ tạm (Ctrl+C / X / D)."""
+        ctx = getattr(self, "_img_ctx", None)
+        pl = tab.view.placement
+        if not ctx or not ctx.get("edit") or ctx.get("tab") is not tab or pl is None:
+            return False
+        if not tab.doc.can_copy:
+            self._flash("Người gửi đã khóa quyền sao chép nội dung của file này.")
+            return True
+        img = ctx["base"]
+        if pl.angle:                                         # ảnh đang xoay: chép đúng như nhìn thấy trên trang
+            from .ui_edit import rotate_image
+            img = rotate_image(img, pl.angle)
+        from .viewer import rotated_bbox
+        r = rotated_bbox((pl.rect.left(), pl.rect.top(), pl.rect.right(), pl.rect.bottom()), pl.angle or 0)
+        self._set_image_clip(img, r[2] - r[0], r[3] - r[1])
+        if act == "cut":
+            tab.view.delete_placement()
+            self._flash("Đã cắt ảnh – Ctrl+V để dán (cả sang trang / tab khác).")
+        elif act == "dup":
+            page = pl.page
+            c = ((r[0] + r[2]) / 2 + 14, (r[1] + r[3]) / 2 + 14)
+            tab.view.commit_placement()
+            self.paste_image(tab, (page, *c))
+        else:
+            self._flash("Đã sao chép ảnh – Ctrl+V để dán (cả sang trang / tab khác, hoặc sang Word, Zalo).")
+        return True
 
     # --- ghi chú (12a) ---
     def _select_note(self, tab, page, n):
